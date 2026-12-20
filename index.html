@@ -2004,8 +2004,9 @@ function buildDocPdf(jsPDF, q, mode) {
     doc.setFontSize(sizePx * PX);
     doc.setTextColor(color || '#111111');
   };
-  // טקסט בסדר לוגי -> סדר חזותי לפי אלגוריתם הדו-כיווניות של יוניקוד (כמו הדפדפן, פסקה מימין לשמאל)
-  const BIDI = { isInputVisual: false, isOutputVisual: true, isInputRtl: true, isOutputRtl: false };
+  // טקסט בסדר לוגי -> סדר חזותי לפי אלגוריתם הדו-כיווניות של יוניקוד (כמו הדפדפן, פסקה מימין לשמאל),
+  // כולל היפוך סוגריים בתוך עברית, כמו שהדפדפן מציג "(הלוך חזור)"
+  const BIDI = { isInputVisual: false, isOutputVisual: true, isInputRtl: true, isOutputRtl: false, isSymmetricSwapping: true };
   const txt = (s, x, base, align, cs) => {
     s = String(s);
     if (cs) {
@@ -2201,7 +2202,7 @@ function buildReceiptPdf(jsPDF, q, data) {
   function rtxtMixed(text, x, yPos) {
     const s = String(text||'');
     if (!/[A-Za-z]/.test(s)) return rtxt(s, x, yPos);
-    doc.text(s, x, yPos, { align: 'right', isInputVisual: false, isOutputVisual: true, isInputRtl: true, isOutputRtl: false });
+    doc.text(s, x, yPos, { align: 'right', isInputVisual: false, isOutputVisual: true, isInputRtl: true, isOutputRtl: false, isSymmetricSwapping: true });
   }
 
   function ltxt(text, x, yPos) {
