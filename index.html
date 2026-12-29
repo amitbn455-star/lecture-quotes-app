@@ -1008,6 +1008,20 @@ body {
   </div>
 </div>
 
+<!-- Password overlay -->
+<div class="overlay" id="overlay-key" style="z-index:10000">
+  <form class="sheet" id="key-form" autocomplete="on">
+    <div class="sheet-title">כניסה למערכת</div>
+    <div class="field">
+      <label for="key-input">סיסמה (תישמר במכשיר הזה)</label>
+      <input type="password" id="key-input" autocomplete="current-password" dir="ltr">
+    </div>
+    <div id="key-error" role="alert" style="display:none;color:var(--red);font-size:14px;font-weight:700;margin:8px 0">הסיסמה שגויה, נסה שוב</div>
+    <button type="submit" class="sheet-btn sheet-go">כניסה</button>
+    <button type="button" class="sheet-btn sheet-can" id="key-cancel">ביטול</button>
+  </form>
+</div>
+
 <!-- Calendar overlay -->
 <div class="overlay" id="overlay-cal">
   <div class="sheet">
@@ -1040,11 +1054,32 @@ let lastLoadedCount = 0;   // כמה הצעות נטענו בפעם האחרונ
 function getKey() { try { return localStorage.getItem('quotesKey') || ''; } catch (e) { return ''; } }
 function setKey(k) { try { if (k) localStorage.setItem('quotesKey', k); else localStorage.removeItem('quotesKey'); } catch (e) {} }
 function isUnauthorized(x) { return !!x && typeof x === 'object' && x.error === 'unauthorized'; }
-function askKey() {
-  const k = prompt('נדרשת סיסמת גישה לאפליקציה.\nהכנס אותה (היא תישמר במכשיר הזה):');
-  if (k === null || !k.trim()) return false;
-  setKey(k.trim());
-  return true;
+// מסך סיסמה בתוך הדף ולא prompt(), כי prompt() לא נתמך בכל דפדפן. מחזיר true אם הוקלדה סיסמה, false אם בוטל.
+// לא טוען את הדף מחדש, ולכן קישור ?invoice= ממשיך לעבוד אחרי ההקלדה.
+function askKey(wasWrong) {
+  return new Promise(resolve => {
+    const form = document.getElementById('key-form');
+    const input = document.getElementById('key-input');
+    const err = document.getElementById('key-error');
+    input.value = '';
+    err.style.display = wasWrong ? 'block' : 'none';
+    const done = k => {
+      form.onsubmit = null;
+      document.getElementById('key-cancel').onclick = null;
+      input.value = '';
+      closeOverlay('overlay-key');
+      if (k) setKey(k);
+      resolve(!!k);
+    };
+    form.onsubmit = e => {
+      e.preventDefault();
+      const k = input.value.trim();
+      if (k) done(k); else input.focus();
+    };
+    document.getElementById('key-cancel').onclick = () => done('');
+    openOverlay('overlay-key');
+    input.focus();
+  });
 }
 
 // ════════════════════════
@@ -1140,10 +1175,11 @@ async function _doLoad() {
     }
   }
   if (unauthorized && authTries < 3) {
+    const hadKey = !!getKey();
     authTries++;
     setKey('');
     showLoading(false);
-    if (askKey()) return _doLoad();
+    if (await askKey(hadKey)) return _doLoad();
   }
   // סיסמה שגויה לא נשארת שמורה, והלחיצה הבאה על ↻ תבקש סיסמה מחדש
   if (unauthorized) setKey('');
