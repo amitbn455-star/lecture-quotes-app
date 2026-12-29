@@ -1106,7 +1106,15 @@ async function _doSave(silent) {
 }
 
 let authTries = 0;
+let isLoading = false;
+// טעינה אחת בכל פעם: לחיצה כפולה על ↻ הריצה שתי טעינות, והשנייה מחקה סיסמה נכונה שהוקלדה בראשונה
 async function loadData() {
+  if (isLoading) return;
+  isLoading = true;
+  try { await _doLoad(); } finally { isLoading = false; }
+}
+
+async function _doLoad() {
   showLoading(true);
   let ok = false;
   let unauthorized = false;
@@ -1135,12 +1143,17 @@ async function loadData() {
     authTries++;
     setKey('');
     showLoading(false);
-    if (askKey()) return loadData();
+    if (askKey()) return _doLoad();
   }
+  // סיסמה שגויה לא נשארת שמורה, והלחיצה הבאה על ↻ תבקש סיסמה מחדש
+  if (unauthorized) setKey('');
+  authTries = 0;
   loadOk = ok;
   showLoading(false);
   if (!ok) {
     showToast('הנתונים לא נטענו — השמירה חסומה כדי לא למחוק. לחץ ↻', true, true);
+  } else {
+    hideErrorToast();
   }
   renderHome();
   handleDeepLink();
@@ -1170,7 +1183,16 @@ function showToast(msg, isError, persist) {
   t.textContent = msg;
   t.style.background = isError ? '#c0392b' : '#1a6b3a';
   t.style.display = 'block';
+  t.dataset.stickyError = (isError && persist) ? '1' : '';
   if (!persist) setTimeout(()=>t.style.display='none', 2500);
+}
+
+// מסתיר הודעת שגיאה קבועה אחרי שהטעינה הצליחה
+function hideErrorToast() {
+  const t = document.getElementById('toast');
+  if (t.dataset.stickyError !== '1') return;
+  t.dataset.stickyError = '';
+  t.style.display = 'none';
 }
 
 function fmtDate(el) {
