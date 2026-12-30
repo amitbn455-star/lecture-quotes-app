@@ -1014,8 +1014,11 @@ body {
     <div class="sheet-title">כניסה למערכת</div>
     <div class="field">
       <label for="key-input">סיסמה (תישמר במכשיר הזה)</label>
-      <input type="password" id="key-input" autocomplete="current-password" dir="ltr">
+      <input type="password" id="key-input" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" dir="ltr" style="direction:ltr;text-align:left">
     </div>
+    <label for="key-show" style="display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;cursor:pointer">
+      <input type="checkbox" id="key-show" style="width:20px;height:20px;margin:0;flex:none"> הצג את התווים
+    </label>
     <div id="key-error" role="alert" style="display:none;color:var(--red);font-size:14px;font-weight:700;margin:8px 0">הסיסמה שגויה, נסה שוב</div>
     <button type="submit" class="sheet-btn sheet-go">כניסה</button>
     <button type="button" class="sheet-btn sheet-can" id="key-cancel">ביטול</button>
@@ -1061,11 +1064,17 @@ function askKey(wasWrong) {
     const form = document.getElementById('key-form');
     const input = document.getElementById('key-input');
     const err = document.getElementById('key-error');
+    const show = document.getElementById('key-show');
+    const applyShow = () => { input.type = show.checked ? 'text' : 'password'; };
     input.value = '';
+    show.checked = true;
+    show.onchange = applyShow;
+    applyShow();
     err.style.display = wasWrong ? 'block' : 'none';
     const done = k => {
       form.onsubmit = null;
       document.getElementById('key-cancel').onclick = null;
+      input.type = 'password'; // חוזר לשדה סיסמה, כדי שהתווים לא יישארו גלויים
       input.value = '';
       closeOverlay('overlay-key');
       if (k) setKey(k);
