@@ -2800,63 +2800,143 @@ function buildGCalUrl(params) {
     + (params.location ? '&location=' + encodeURIComponent(params.location) : '');
 }
 
+// כפתור "הוסף ליומן": פותח חלון עם שעה ומשך. לחיצה אחת יוצרת ביומן "הרצאות" (דרך השרת):
+// ההרצאה בשעה שנבחרה, אירוע של כל היום באותו יום, ותזכורת "מזכיר שיש הרצאה השבוע" בשבת שלפני.
 function addToCalendar() {
   if (!currentQ) return;
-
-  const ldate = parseDate(currentQ.ldate);
-  if (!ldate) {
+  if (!parseDate(currentQ.ldate)) {
     alert('לא הוזן תאריך ביצוע להצעה זו.\nנא לערוך את ההצעה ולהוסיף תאריך ביצוע.');
     return;
   }
-
   const client = currentQ.client || 'לקוח';
-  const qnum   = currentQ.qnum  || '';
+  document.getElementById('cal-sheet-content').innerHTML = `
+    <div class="sheet-title">📅 הוספה ליומן הרצאות</div>
+    <div style="font-size:14px;color:var(--muted);text-align:center;margin:-12px 0 14px">${esc(client)} · ${esc(currentQ.ldate)}</div>
+    <div class="field" style="padding:8px 0">
+      <label for="cal-time">שעת ההרצאה</label>
+      <input type="time" id="cal-time" value="19:00" step="300" dir="ltr">
+    </div>
+    <div class="field" style="padding:8px 0">
+      <label for="cal-dur">משך</label>
+      <select id="cal-dur">
+        <option value="60">שעה</option>
+        <option value="90" selected>שעה וחצי</option>
+        <option value="120">שעתיים</option>
+      </select>
+    </div>
+    <div style="font-size:13px;color:var(--muted);line-height:1.6;margin:12px 0 4px">
+      בלחיצה אחת ייווצרו: ההרצאה בשעה הזו, אירוע של כל היום באותו יום, ותזכורת בשבת שלפני.
+    </div>
+    <button class="sheet-btn sheet-go" id="cal-go" onclick="submitCalendar()">צור ביומן</button>`;
+  document.getElementById('overlay-cal').classList.add('open');
+}
 
-  // אירוע 1: ההרצאה — 19:00–20:00
-  const start1 = toGCalDateTime(ldate, 19);
-  const end1   = toGCalDateTime(ldate, 20);
-  const url1   = buildGCalUrl({
+let calBusy = false;
+async function submitCalendar() {
+  if (!currentQ || calBusy) return;
+  const time = (document.getElementById('cal-time').value || '').slice(0, 5);
+  const minutes = parseInt(document.getElementById('cal-dur').value, 10) || 90;
+  if (!/^\d{2}:\d{2}$/.test(time)) { showToast('בחר שעה', true); return; }
+  const q = currentQ;
+  const client = q.client || 'לקוח';
+  const qnum = q.qnum || '';
+  const btn = document.getElementById('cal-go');
+  calBusy = true; btn.disabled = true; btn.textContent = 'יוצר ביומן...';
+  let result = null;
+  try {
+    const body = { action: 'calendar', client, qnum, date: q.ldate, time, minutes };
+    const key = getKey();
+    if (key) body.key = key;
+    const res = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain' } });
+    result = JSON.parse(await res.text());
+  } catch (e) { result = null; }
+  calBusy = false; btn.disabled = false; btn.textContent = 'צור ביומן';
+
+  if (isUnauthorized(result)) {
+    setKey(''); loadOk = false;
+    closeOverlay('overlay-cal');
+    showToast('הסיסמה לא תקפה — לחץ ↻ והכנס אותה מחדש', true, true);
+    return;
+  }
+  if (result && result.ok && result.done) {
+    closeOverlay('overlay-cal');
+    const d = result.done;
+    const parts = [];
+    parts.push(d.timed === 'exists' ? 'ההרצאה כבר הייתה ביומן' : 'ההרצאה ' + time);
+    parts.push(d.allDay === 'exists' ? 'כל היום כבר היה' : 'אירוע כל היום');
+    if (d.saturday === 'created') parts.push('תזכורת שבת');
+    else if (d.saturday === 'exists') parts.push('תזכורת שבת כבר הייתה');
+    showCalendarDoneToast('נוסף ליומן הרצאות ✓<br>' + parts.map(esc).join(' · '), client, qnum, q.ldate, time, minutes);
+    return;
+  }
+  if (result && result.error === 'bad data') {
+    // השרת עוד לא עודכן ליצירת אירועים: נפתח את ההרצאה ב-Google Calendar כמו קודם, עם השעה שנבחרה
+    closeOverlay('overlay-cal');
+    openCalendarLinksFallback(q, time, minutes);
+    return;
+  }
+  showToast('לא הצלחתי ליצור ביומן — בדוק אינטרנט ונסה שוב', true);
+}
+
+function openCalendarLinksFallback(q, time, minutes) {
+  const ldate = parseDate(q.ldate);
+  const client = q.client || 'לקוח';
+  const qnum = q.qnum || '';
+  const [hh, mm] = time.split(':').map(Number);
+  const startMin = hh * 60 + mm;
+  const url1 = buildGCalUrl({
     title:   'הרצאה — ' + client,
-    dates:   start1 + '/' + end1,
+    dates:   toGCalDateTimeMin(ldate, startMin) + '/' + toGCalDateTimeMin(ldate, startMin + minutes),
     details: qnum ? 'הצעה מס׳ ' + qnum : ''
   });
-
-  // אירוע 2: שבת לפני — יום שלם
-  const sat     = prevSaturday(ldate);
-  const satStr  = toGCalDate(sat);
-  const satNext = toGCalDate(new Date(sat.getTime() + 86400000));
-  const url2    = buildGCalUrl({
+  const day = toGCalDate(ldate), dayNext = toGCalDate(new Date(ldate.getFullYear(), ldate.getMonth(), ldate.getDate() + 1));
+  const urlAllDay = buildGCalUrl({ title: 'הרצאה — ' + client, dates: day + '/' + dayNext });
+  const sat = prevSaturday(ldate);
+  const urlSat = buildGCalUrl({
     title: 'מזכיר שיש הרצאה השבוע — ' + client,
-    dates: satStr + '/' + satNext
+    dates: toGCalDate(sat) + '/' + toGCalDate(new Date(sat.getFullYear(), sat.getMonth(), sat.getDate() + 1))
   });
-
-  // פתח אירוע ראשון
   window.open(url1, '_blank');
+  const linkStyle = 'color:#fff;text-decoration:underline;font-weight:800';
+  showCalendarDoneToast('אחרי ששמרת ביומן:<br>'
+    + `<a href="${urlAllDay}" target="_blank" rel="noopener" style="${linkStyle}">הוסף אירוע כל היום ←</a><br>`
+    + `<a href="${urlSat}" target="_blank" rel="noopener" style="${linkStyle}">הוסף תזכורת שבת ←</a>`,
+    client, qnum, q.ldate, time, minutes);
+}
 
-  // הצג toast עם קישורים: תזכורת שבת + תזמון חשבון עסקה אוטומטי מיד אחרי ההרצאה
-  const urlClaude = buildClaudeScheduleUrl(client, qnum, currentQ.ldate);
+function showCalendarDoneToast(html, client, qnum, ldate, time, minutes) {
+  const urlClaude = buildClaudeScheduleUrl(client, qnum, ldate, time, minutes);
   const linkStyle = 'color:#fff;text-decoration:underline;font-weight:800';
   const t = document.getElementById('toast');
   t.style.whiteSpace = 'normal';
   t.style.maxWidth = '88vw';
   t.style.textAlign = 'center';
-  t.innerHTML = `אחרי ששמרת ביומן:<br>`
-    + `<a href="${urlClaude}" target="_blank" style="${linkStyle}">⏰ תזמן חשבון עסקה אחרי ההרצאה ←</a><br>`
-    + `<a href="${url2}" target="_blank" style="${linkStyle}">הוסף תזכורת שבת ←</a>`;
+  t.dataset.stickyError = '';
+  t.innerHTML = html + `<br><a href="${urlClaude}" target="_blank" rel="noopener" style="${linkStyle}">⏰ תזמן חשבון עסקה אחרי ההרצאה ←</a>`;
   t.style.background = '#1a73e8';
   t.style.display = 'block';
-  // לא נעלם אוטומטית — המשתמש לוחץ על הקישור או עובר מסך
-  setTimeout(() => { t.style.display = 'none'; t.style.whiteSpace = 'nowrap'; t.style.maxWidth = ''; }, 25000);
+  clearTimeout(t._calTimer);
+  t._calTimer = setTimeout(() => { t.style.display = 'none'; t.style.whiteSpace = 'nowrap'; t.style.maxWidth = ''; }, 25000);
+}
+
+function toGCalDateTimeMin(date, totalMin) {
+  // YYYYMMDDTHHmmss לפי דקות מתחילת היום (גם מעבר לחצות)
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, totalMin);
+  return toGCalDate(d) + 'T' + String(d.getHours()).padStart(2,'0') + String(d.getMinutes()).padStart(2,'0') + '00';
 }
 
 // קישור שפותח סשן קלוד עם הנחיה מוכנה (צריך ללחוץ שליחה): מוסיף את האירוע ליומן אם אינו קיים
 // ומתזמן משימה שמוציאה את החשבון 10 דקות אחרי שההרצאה מסתיימת
-function buildClaudeScheduleUrl(client, qnum, ldate) {
+function buildClaudeScheduleUrl(client, qnum, ldate, time, minutes) {
+  const t0 = time || '19:00';
+  const [h, m] = t0.split(':').map(Number);
+  const endMin = h * 60 + m + (minutes || 90);
+  const t1 = String(Math.floor(endMin / 60) % 24).padStart(2,'0') + ':' + String(endMin % 60).padStart(2,'0');
   const prompt = 'תזמן הוצאת חשבון עסקה אוטומטית אחרי ההרצאה.\n'
     + 'לקוח: ' + client + '\n'
     + 'הצעה: ' + (qnum || '—') + '\n'
     + 'תאריך: ' + ldate + '\n'
-    + 'שעות: 19:00–20:00 (אפשר לשנות כאן)\n'
+    + 'שעות: ' + t0 + '–' + t1 + ' (אפשר לשנות כאן)\n'
     + 'הריפו מחובר: קרא את tools/RUNBOOK.md ובצע את הסעיף "תזמון הרצאה חדשה".';
   return 'https://claude.ai/code?repositories=amitbn455-star/lecture-quotes-app&prompt=' + encodeURIComponent(prompt);
 }
