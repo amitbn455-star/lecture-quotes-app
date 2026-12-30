@@ -53,6 +53,8 @@ function saveAll_(data) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    // בלי זה, קריאה שנייה באותה ריצה מחזירה ערך ישן מהזיכרון, וכותב אחר נדרס בלי שמזהים התנגשות
+    SpreadsheetApp.flush();
     const cell = dataCell_();
     const current = String(cell.getValue() || '');
     if (current === text) return {ok:true, rev: rev_(text)}; // ניסיון חוזר של שמירה שכבר נקלטה
