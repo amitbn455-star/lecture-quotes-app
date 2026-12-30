@@ -7,10 +7,7 @@ const LECTURES_CAL_ID = '6f1e52d16abc56f988c855fb0a76ddd25f747950ca318c7336765e5
 function doGet(e) {
   try {
     if (!allowed_(e && e.parameter && e.parameter.key)) return json_({error:'unauthorized'});
-    const sheet = SpreadsheetApp.openById(SHEET_ID).getSheets()[0];
-    const val = sheet.getRange(1,1).getValue();
-    return ContentService.createTextOutput(val || '{}')
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_(readState_(dataCell_().getValue()));
   } catch(err) {
     return json_({ok:false, error:err.message});
   }
@@ -22,20 +19,53 @@ function doPost(e) {
     if (!data || !allowed_(data.key)) return json_({error:'unauthorized'});
     if (data.action === 'calendar') return json_(addLectureToCalendar_(data));
     if (!Array.isArray(data.quotes) || !Array.isArray(data.clients)) return json_({ok:false, error:'bad data'});
-    delete data.key; // הסיסמה לא נשמרת בגיליון
-    const text = JSON.stringify(data);
-    if (text.length > 49000) return json_({ok:false, error:'too large'});
-    const lock = LockService.getScriptLock();
-    lock.waitLock(20000);
-    try {
-      SpreadsheetApp.openById(SHEET_ID).getSheets()[0].getRange(1,1).setValue(text);
-      SpreadsheetApp.flush();
-    } finally {
-      lock.releaseLock();
-    }
-    return json_({ok:true});
+    return json_(saveAll_(data));
   } catch(err) {
     return json_({ok:false, error:err.message});
+  }
+}
+
+// התא היחיד שמחזיק את כל הנתונים. לפי שם הלשונית, כדי שהוספת לשוניות או הזזתן לא תשנה את המקום.
+function dataCell_() {
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('גיליון1');
+  if (!sheet) throw new Error('data sheet not found');
+  return sheet.getRange(1, 1);
+}
+
+// מספר גרסה = טביעת אצבע של התוכן. כל שינוי בתא, גם ידני וגם של סוכן, משנה את הגרסה.
+function rev_(text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, text, Utilities.Charset.UTF_8)
+    .map(function(b) { return ((b + 256) % 256).toString(16).padStart(2, '0'); }).join('');
+}
+
+// תוכן שאינו JSON תקין זורק שגיאה, וכך לא קוראים ולא דורסים נתונים פגומים.
+function readState_(val) {
+  const text = String(val || '');
+  const d = text ? JSON.parse(text) : {};
+  return {quotes: d.quotes || [], clients: d.clients || [], rev: rev_(text)};
+}
+
+// שמירה מתקבלת רק אם היא מבוססת על הגרסה שנמצאת עכשיו בגיליון (baseRev).
+// אחרת לא נכתב כלום, והאפליקציה מקבלת את הנתונים העדכניים כדי למזג.
+function saveAll_(data) {
+  const text = JSON.stringify({quotes: data.quotes, clients: data.clients});
+  if (text.length > 49000) return {ok:false, error:'too large'};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const cell = dataCell_();
+    const current = String(cell.getValue() || '');
+    if (current === text) return {ok:true, rev: rev_(text)}; // ניסיון חוזר של שמירה שכבר נקלטה
+    const state = readState_(current);
+    if (data.baseRev !== state.rev) {
+      return {ok:false, error:'conflict', quotes: state.quotes, clients: state.clients, rev: state.rev};
+    }
+    if (state.quotes.length && !data.quotes.length) return {ok:false, error:'empty'};
+    cell.setValue(text);
+    SpreadsheetApp.flush();
+    return {ok:true, rev: rev_(text)};
+  } finally {
+    lock.releaseLock();
   }
 }
 

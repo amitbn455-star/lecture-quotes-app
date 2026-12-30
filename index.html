@@ -452,7 +452,7 @@ body {
 <body>
 
 <div id="loading-bar" style="display:none;position:fixed;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#1a6b3a,#4caf7d);z-index:999;animation:loadpulse 1s infinite alternate"></div>
-<div id="toast" style="display:none;position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#1a6b3a;color:#fff;padding:10px 20px;border-radius:20px;font-family:'Assistant',sans-serif;font-size:14px;font-weight:700;z-index:998;white-space:nowrap"></div>
+<div id="toast" style="display:none;position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#1a6b3a;color:#fff;padding:10px 20px;border-radius:20px;font-family:'Assistant',sans-serif;font-size:14px;font-weight:700;z-index:998;white-space:normal;width:max-content;max-width:88vw;box-sizing:border-box;text-align:center"></div>
 <style>@keyframes loadpulse{from{opacity:.6}to{opacity:1}}</style>
 
 <!-- ════════════════════════
@@ -1025,6 +1025,16 @@ body {
   </form>
 </div>
 
+<!-- Conflict overlay: אותו פרט השתנה גם כאן וגם בגיליון -->
+<div class="overlay" id="overlay-conflict" style="z-index:9999">
+  <div class="sheet" role="alertdialog" aria-labelledby="conflict-title">
+    <div class="sheet-title" id="conflict-title">אותו פרט עודכן בשני מקומות</div>
+    <div id="conflict-list" style="font-size:15px;line-height:1.7;margin:0 0 14px"></div>
+    <button type="button" class="sheet-btn sheet-go" id="conflict-mine">השאר את מה שהקלדתי</button>
+    <button type="button" class="sheet-btn sheet-can" id="conflict-theirs">קח את מה שבגיליון</button>
+  </div>
+</div>
+
 <!-- Calendar overlay -->
 <div class="overlay" id="overlay-cal">
   <div class="sheet">
@@ -1050,6 +1060,126 @@ let isSaving = false;
 let pendingSave = false;
 let loadOk = false;        // האם הטעינה האחרונה מהגיליון הצליחה
 let lastLoadedCount = 0;   // כמה הצעות נטענו בפעם האחרונה
+
+let baseData = null;       // הנתונים כפי שהיו בגיליון בפעם האחרונה שסונכרנו
+let baseRev = null;        // גרסת הנתונים האלה. השרת דוחה שמירה שמבוססת על גרסה אחרת
+let formBase = null;       // ההצעה כפי שהייתה כשנפתח טופס העריכה
+
+function snapshot() { return JSON.parse(JSON.stringify({ quotes, clients })); }
+function hasUnsaved() { return !!baseData && JSON.stringify(baseData) !== JSON.stringify({ quotes, clients }); }
+
+// ==MERGE-START==
+// מיזוג שלושה צדדים: base = מה שנטען, mine = מה שיש באפליקציה, theirs = מה שבגיליון עכשיו.
+// שינוי שנעשה רק בצד אחד מתקבל. אותו פרט שהשתנה בשני הצדדים חוזר ב-conflicts, ולפי pick נבחר צד.
+const MERGE_LABELS = { client:'לקוח', cphone:'טלפון', cemail:'מייל', cid:'ח.פ.', qdate:'תאריך הצעה', qnum:'מספר הצעה',
+  ldate:'תאריך הרצאה', valid:'תוקף', notes:'הערות', payment:'תנאי תשלום', price:'פריטים ומחיר', invoice:'חשבון', receipt:'קבלה', status:'סטטוס' };
+const STATUS_RANK = { pending: 0, approved: 1, invoiced: 2, paid: 3 };
+
+// שדות שתלויים זה בזה עוברים יחד, כדי שלא ייווצר סכום שלא תואם לפריטים
+function mergeGroup(key) {
+  if (['items', 'disc', 'sub', 'grand'].includes(key)) return 'price';
+  if (/^inv/.test(key)) return 'invoice';
+  if (/^rec/.test(key)) return 'receipt';
+  return key;
+}
+
+function mergeQuote(base, mine, theirs, pick, conflicts) {
+  const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+  const groups = {}, order = [...new Set([...Object.keys(theirs), ...Object.keys(mine), ...Object.keys(base)])];
+  order.forEach(k => (groups[mergeGroup(k)] = groups[mergeGroup(k)] || []).push(k));
+  const out = {};
+  Object.keys(groups).forEach(g => {
+    const keys = groups[g];
+    const mineChanged = keys.some(k => !same(mine[k], base[k]));
+    const theirsChanged = keys.some(k => !same(theirs[k], base[k]));
+    let src = mineChanged ? mine : theirs;
+    if (mineChanged && theirsChanged && keys.some(k => !same(mine[k], theirs[k]))) {
+      const rb = STATUS_RANK[base.status || 'pending'], rm = STATUS_RANK[mine.status || 'pending'], rt = STATUS_RANK[theirs.status || 'pending'];
+      if (g === 'status' && rm >= rb && rt >= rb) src = rm >= rt ? mine : theirs; // שניהם התקדמו: המתקדם קובע
+      else {
+        conflicts.push({ client: mine.client || theirs.client || '', what: MERGE_LABELS[g] || g });
+        src = pick === 'theirs' ? theirs : mine;
+      }
+    }
+    keys.forEach(k => { if (src[k] !== undefined) out[k] = src[k]; });
+  });
+  return Object.fromEntries(order.filter(k => k in out).map(k => [k, out[k]])); // סדר השדות נשמר
+}
+
+function mergeData(base, mine, theirs, pick) {
+  const conflicts = [], notes = [];
+  const byId = l => new Map(l.map(q => [String(q.id), q]));
+  const B = byId(base.quotes), M = byId(mine.quotes), T = byId(theirs.quotes);
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const out = [];
+  theirs.quotes.forEach(t => {
+    const b = B.get(String(t.id)), m = M.get(String(t.id));
+    if (!m) {
+      if (b && eq(b, t)) return;                       // נמחקה כאן ולא השתנתה שם
+      if (b) notes.push('ההצעה של ' + (t.client || '') + ' לא נמחקה, כי היא עודכנה בינתיים');
+      out.push(t);
+    } else out.push(mergeQuote(b || {}, m, t, pick, conflicts));
+  });
+  mine.quotes.forEach(m => {
+    if (T.has(String(m.id))) return;
+    const b = B.get(String(m.id));
+    if (!b || !eq(b, m)) out.push(m);                  // חדשה כאן, או נמחקה שם אחרי ששונתה כאן
+  });
+
+  // מספר שנתפס בינתיים בגיליון: ההצעה, החשבון או הקבלה שנוצרו כאן מקבלים את המספר הבא
+  [['qnum', 'מספר ההצעה'], ['invNum', 'מספר החשבון'], ['recNum', 'מספר הקבלה']].forEach(([f, label]) => {
+    out.forEach((q, i) => {
+      const v = q[f], b = B.get(String(q.id)), t = T.get(String(q.id));
+      if (!v || (b && b[f] === v) || (t && t[f] === v)) return;
+      if (!out.some(x => x !== q && x[f] === v)) return;
+      const p = /^(.*-)(\d+)$/.exec(v);
+      if (!p) return;
+      const max = Math.max(...out.map(x => (x[f] && x[f].startsWith(p[1]) && parseInt(x[f].slice(p[1].length), 10)) || 0));
+      const nv = p[1] + String(max + 1).padStart(p[2].length, '0');
+      out[i] = Object.assign({}, q, { [f]: nv });
+      if (f === 'invNum' && q.recRef) out[i].recRef = q.recRef.replace(v, nv);
+      notes.push(label + ' של ' + (q.client || '') + ' שונה. המספר החדש: \u2066' + nv.replace(/-/g, '\u2011') + '\u2069. אם כבר הפקת PDF, הפק אותו מחדש');
+    });
+  });
+
+  const bc = new Set(base.clients.map(c => c.name)), tc = new Set(theirs.clients.map(c => c.name));
+  const outClients = theirs.clients.concat(mine.clients.filter(c => !tc.has(c.name) && !bc.has(c.name)));
+  return { quotes: out, clients: outClients, conflicts, notes };
+}
+// ==MERGE-END==
+
+function askConflict(conflicts) {
+  return new Promise(resolve => {
+    document.getElementById('conflict-list').innerHTML = conflicts.map(c => '• ' + esc(c.client) + ': ' + esc(c.what)).join('<br>');
+    const done = pick => { closeOverlay('overlay-conflict'); resolve(pick); };
+    document.getElementById('conflict-mine').onclick = () => done('mine');
+    document.getElementById('conflict-theirs').onclick = () => done('theirs');
+    openOverlay('overlay-conflict');
+  });
+}
+
+// ממזג את מה שבגיליון עם מה שהשתנה כאן ועוד לא נשמר. מחזיר הערות למשתמש.
+async function mergeFromServer(data) {
+  const theirs = { quotes: data.quotes || [], clients: data.clients || [] };
+  let r = mergeData(baseData, snapshot(), theirs, 'mine');
+  if (r.conflicts.length) {
+    const pick = await askConflict(r.conflicts);
+    r = mergeData(baseData, snapshot(), theirs, pick);
+  }
+  baseData = JSON.parse(JSON.stringify(theirs));
+  baseRev = data.rev || null;
+  quotes = r.quotes;
+  clients = r.clients;
+  lastLoadedCount = quotes.length;
+  if (currentQ) currentQ = quotes.find(q => q.id === currentQ.id) || currentQ;
+  return r.notes;
+}
+
+function refreshScreens() {
+  renderHome();
+  renderWaiting();
+  if (currentQ && document.getElementById('screen-detail').classList.contains('active')) openDetail(currentQ.id);
+}
 
 // ── סיסמת גישה ──
 // כל עוד ה-Apps Script לא דורש סיסמה, שום דבר כאן לא פעיל. ברגע שהשרת עונה error:'unauthorized',
@@ -1115,9 +1245,13 @@ async function _doSave(silent) {
   if (!silent) showToast('שומר...', false, true);
   const RETRIES = 3, DELAY = 1500;
   let networkFailed = false;
+  let merges = 0;
+  let mergeNotes = [];
   for (let attempt = 1; attempt <= RETRIES; attempt++) {
     try {
-      const body = { quotes, clients };
+      const sent = snapshot();
+      const body = { ...sent };
+      if (baseRev) body.baseRev = baseRev;
       const key = getKey();
       if (key) body.key = key;
       const payload = JSON.stringify(body);
@@ -1132,7 +1266,19 @@ async function _doSave(silent) {
         setKey(''); loadOk = false;
         showToast('הסיסמה לא תקפה — לחץ ↻ והכנס אותה מחדש', true, true);
       } else if (result.ok) {
-        if (!silent) showToast('נשמר ✓');
+        baseData = sent;
+        baseRev = result.rev || null;
+        if (mergeNotes.length) showToast('נשמר. ' + mergeNotes.join('. '), true, true);
+        else if (merges) showToast('נשמר ✓ יחד עם עדכון חדש מהגיליון');
+        else if (!silent) showToast('נשמר ✓');
+      } else if (result.error === 'conflict' && baseData && merges < 5) {
+        merges++;
+        mergeNotes = mergeNotes.concat(await mergeFromServer(result));
+        refreshScreens();
+        attempt = 0; // מנסים שוב על בסיס הגרסה העדכנית
+        continue;
+      } else if (result.error === 'too large') {
+        showToast('לא נשמר — הגיליון מלא. פנה לקלוד לפני שממשיכים', true, true);
       } else {
         showToast('שגיאה בשמירה — נסה שוב', true);
       }
@@ -1162,6 +1308,7 @@ async function _doLoad() {
   showLoading(true);
   let ok = false;
   let unauthorized = false;
+  let resave = false;
   for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
     try {
       const key = getKey();
@@ -1175,9 +1322,17 @@ async function _doLoad() {
         // חיבור תקין אבל אין נתונים בגיליון: מותר רק אם גם בעבר לא נטענו נתונים
         if (lastLoadedCount > 0) throw new Error('empty payload after data');
       }
-      quotes  = data.quotes  || [];
-      clients = data.clients || [];
-      lastLoadedCount = quotes.length;
+      if (hasUnsaved()) {
+        // יש כאן שינוי שעוד לא נשמר: ממזגים במקום למחוק אותו, ושומרים מיד אחרי הטעינה
+        await mergeFromServer(data);
+        resave = hasUnsaved();
+      } else {
+        quotes  = data.quotes  || [];
+        clients = data.clients || [];
+        lastLoadedCount = quotes.length;
+        baseData = snapshot();
+        baseRev = data.rev || null;
+      }
       ok = true;
     } catch(e) {
       if (attempt < 3) await new Promise(r => setTimeout(r, 1200));
@@ -1202,6 +1357,7 @@ async function _doLoad() {
   }
   renderHome();
   handleDeepLink();
+  if (ok && resave) save();
 }
 
 // קישור מהתראה אחרי הרצאה: ?invoice=<id של ההצעה> פותח את מסך החשבון מוכן להפקה
@@ -1229,7 +1385,8 @@ function showToast(msg, isError, persist) {
   t.style.background = isError ? '#c0392b' : '#1a6b3a';
   t.style.display = 'block';
   t.dataset.stickyError = (isError && persist) ? '1' : '';
-  if (!persist) setTimeout(()=>t.style.display='none', 2500);
+  clearTimeout(t._timer); clearTimeout(t._calTimer); // טיימר של הודעה קודמת לא יסתיר את החדשה
+  if (!persist) t._timer = setTimeout(()=>t.style.display='none', 2500);
 }
 
 // מסתיר הודעת שגיאה קבועה אחרי שהטעינה הצליחה
@@ -1456,6 +1613,13 @@ function getFormData() {
   };
 }
 
+function changedInForm(data) {
+  if (!formBase) return data;
+  const norm = v => JSON.stringify(v === undefined || v === null ? '' : v);
+  const changed = new Set(Object.keys(data).filter(k => norm(data[k]) !== norm(formBase[k])).map(mergeGroup));
+  return Object.fromEntries(Object.entries(data).filter(([k]) => changed.has(mergeGroup(k))));
+}
+
 function saveQuote() {
   const data = getFormData();
   if (!data.client) { alert('נא למלא שם לקוח'); return; }
@@ -1467,8 +1631,10 @@ function saveQuote() {
 
   if (editMode && currentQ) {
     const idx = quotes.findIndex(q=>q.id===currentQ.id);
-    if (idx>=0) quotes[idx] = { ...quotes[idx], ...data };
-    currentQ = quotes[idx];
+    // רק מה ששונה בטופס נכתב, כדי לא להחזיר ערך ישן לפרט שהתעדכן בזמן שהטופס היה פתוח
+    if (idx>=0) quotes[idx] = { ...quotes[idx], ...changedInForm(data) };
+    else quotes.push({ ...formBase, ...data });
+    currentQ = quotes.find(q=>q.id===currentQ.id);
   } else {
     const q = { id: Date.now(), ...data, invoiced: false };
     quotes.push(q);
@@ -1519,6 +1685,7 @@ function openDetail(id) {
 
 function editQuote() {
   editMode = true;
+  formBase = JSON.parse(JSON.stringify(currentQ));
   itemN = 0;
   document.getElementById('form-topbar-title').textContent = 'עריכת הצעה';
   document.getElementById('form-topbar-sub').textContent   = currentQ.client||'';
@@ -2924,8 +3091,9 @@ function showCalendarDoneToast(html, client, qnum, ldate, time, minutes) {
   t.innerHTML = html + `<br><a href="${urlClaude}" target="_blank" rel="noopener" style="${linkStyle}">⏰ תזמן חשבון עסקה אחרי ההרצאה ←</a>`;
   t.style.background = '#1a73e8';
   t.style.display = 'block';
+  clearTimeout(t._timer);
   clearTimeout(t._calTimer);
-  t._calTimer = setTimeout(() => { t.style.display = 'none'; t.style.whiteSpace = 'nowrap'; t.style.maxWidth = ''; }, 25000);
+  t._calTimer = setTimeout(() => { t.style.display = 'none'; t.style.whiteSpace = 'normal'; t.style.maxWidth = '88vw'; }, 25000);
 }
 
 function toGCalDateTimeMin(date, totalMin) {
